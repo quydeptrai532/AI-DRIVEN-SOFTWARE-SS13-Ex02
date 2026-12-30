@@ -37,6 +37,19 @@ const send = (response, status, body) => {
   response.end(JSON.stringify(body));
 };
 
+const readJsonBody = async (request, {allowEmpty = false} = {}) => {
+  let raw = '';
+  for await (const chunk of request) raw += chunk;
+  if (!raw.trim()) {
+    return allowEmpty ? {body: {}} : {error: 'Dữ liệu không hợp lệ'};
+  }
+  try {
+    return {body: JSON.parse(raw) || {}};
+  } catch {
+    return {error: 'Dữ liệu không hợp lệ'};
+  }
+};
+
 const sendStatic = (response, filePath, headOnly) => {
   const ext = extname(filePath).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
@@ -105,14 +118,8 @@ createServer(async (request, response) => {
   }
 
   if (request.method === 'POST' && url.pathname === '/api/bookings') {
-    let raw = '';
-    for await (const chunk of request) raw += chunk;
-    let body;
-    try {
-      body = JSON.parse(raw) || {};
-    } catch {
-      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
-    }
+    const {body, error} = await readJsonBody(request);
+    if (error) return send(response, 400, {error});
     const {
       roomId,
       owner,
@@ -199,18 +206,9 @@ createServer(async (request, response) => {
   const cancelMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/cancel$/);
   if ((request.method === 'PATCH' || request.method === 'POST') && cancelMatch) {
     const bookingId = Number(cancelMatch[1]);
-    let raw = '';
-    for await (const chunk of request) raw += chunk;
-    let scope = 'single';
-    if (raw.trim()) {
-      let parsed;
-      try {
-        parsed = JSON.parse(raw);
-      } catch {
-        return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
-      }
-      if (parsed?.scope === 'following') scope = 'following';
-    }
+    const {body, error} = await readJsonBody(request, {allowEmpty: true});
+    if (error) return send(response, 400, {error});
+    const scope = body?.scope === 'following' ? 'following' : 'single';
 
     const existing = db
       .prepare('SELECT id, status, series_id AS seriesId, date, start_time AS startTime FROM bookings WHERE id = ?')
@@ -249,14 +247,8 @@ createServer(async (request, response) => {
   const rescheduleMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/reschedule$/);
   if (request.method === 'PATCH' && rescheduleMatch) {
     const bookingId = Number(rescheduleMatch[1]);
-    let raw = '';
-    for await (const chunk of request) raw += chunk;
-    let payload;
-    try {
-      payload = (raw.trim() && JSON.parse(raw)) || {};
-    } catch {
-      return send(response, 400, {error: 'Dữ liệu không hợp lệ'});
-    }
+    const {body: payload, error} = await readJsonBody(request, {allowEmpty: true});
+    if (error) return send(response, 400, {error});
 
     const {startTime, endTime} = payload;
     if (!isValidTimeRange(startTime, endTime)) {
